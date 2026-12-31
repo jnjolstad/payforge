@@ -1,0 +1,129 @@
+namespace payforge
+
+/// Default replay window: five minutes, matching Stripe's libraries.
+pub const DEFAULT_TOLERANCE_SECS: u64 = 300
+
+pub struct SignatureHeader {
+    pub timestamp: i64
+    pub signatures: Vec<str>
+}
+
+/// Host-provided webhook verification for Workers and other WASM hosts.
+/// Native programs should call `verify_webhook` with AWS-LC instead.
+pub service HostVerify {
+    fn verify_stripe_webhook(
+        payload: [u8],
+        signature_header: str,
+        secret: str,
+        now_unix: i64,
+        tolerance_secs: u64,
+    ) -> Event fails { Error }
+}
+
+pub fn parse_signature_header(header: str) -> SignatureHeader fails { Error } {
+    if header.trim().is_empty() { fail .Webhook { message: "Stripe-Signature header is empty" } }
+    let timestamp: Option<i64> = .None
+    let signatures: Vec<str> = []
+    for part in header.split(",") {
+        let item = part.trim()
+        if item.is_empty() { continue }
+        let eq = item.find("=") ?? fail .Webhook { message: "Stripe-Signature pair is malformed" }
+        let key = item[0..eq].trim()
+        let value = item[eq + 1..item.len()].trim()
+        if key == "t" {
+            if timestamp is .Some(_) { fail .Webhook { message: "Stripe-Signature has more than one timestamp" } }
+            timestamp = .Some(parse_timestamp(value)?)
+        } else if key == "v1" {
+            if value.is_empty() { fail .Webhook { message: "Stripe-Signature v1 value is empty" } }
+            signatures.push(value.clone())
+        }
+    }
+    let ts = timestamp ?? fail .Webhook { message: "Stripe-Signature is missing a timestamp" }
+    if signatures.is_empty() { fail .Webhook { message: "Stripe-Signature is missing a v1 signature" } }
+    SignatureHeader { timestamp: ts, signatures }
+}
+
+fn parse_timestamp(value: str) -> i64 fails { Error } {
+    if value.is_empty() { fail .Webhook { message: "Stripe-Signature timestamp is empty" } }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < '0' || b > '9' { fail .Webhook { message: "Stripe-Signature timestamp is not an integer" } }
+    }
+    std.num.parse_i64(value) ?? fail .Webhook { message: "Stripe-Signature timestamp is out of range" }
+}
+
+fn ct_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u8 = 0
+    for i in 0..a.len() {
+        diff = diff | (a[i] ^ b[i])
+    }
+    diff == 0
+}
+
+fn signed_payload(timestamp: i64, payload: [u8]) -> Vec<u8> {
+    let prefix = "$timestamp."
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(prefix)
+    bytes.push_bytes(payload)
+    std.bytes.Bytes.into_vec(bytes)
+}
+
+fn within_tolerance(timestamp: i64, now_unix: i64, tolerance_secs: u64) -> bool {
+    if tolerance_secs == 0 { return false }
+    let delta = if now_unix >= timestamp { now_unix - timestamp } else { timestamp - now_unix }
+    delta.to_u64() <= tolerance_secs
+}
+
+/// Verify a Stripe webhook against the original raw body.
+/// HMAC-SHA256 is computed by the injected `crypto.Crypto` service.
+/// Native callers must provide `crypto.awslc`. Do not use unaudited pure-Blood crypto.
+pub fn verify_webhook(
+    payload: [u8],
+    signature_header: str,
+    secret: str,
+    now_unix: i64,
+    tolerance_secs: u64,
+) -> Event needs { crypto.Crypto } fails { Error } {
+    if secret.trim().is_empty() { fail .Config { message: "webhook secret is empty" } }
+    let parsed = parse_signature_header(signature_header)?
+    if !within_tolerance(parsed.timestamp, now_unix, tolerance_secs) {
+        fail .Webhook { message: "webhook timestamp is outside the tolerance window" }
+    }
+    let message = signed_payload(parsed.timestamp, payload)
+    let expected = crypto.Crypto.hmac_sha256(std.bytes.of_str(secret), message.view_of()) ??
+        fail .Webhook { message: "HMAC computation failed" }
+    let matched = false
+    for sig in parsed.signatures {
+        let decoded = std.enc.hex_decode_vec(sig) ?? continue
+        if decoded.len() != 32 { continue }
+        if ct_eq(expected, decoded.view_of()) { matched = true }
+    }
+    if !matched { fail .Webhook { message: "webhook signature does not match" } }
+    let text = std.text.from_utf8(payload.to_vec()) ?? fail .InvalidJson { message: "webhook payload is not UTF-8" }
+    std.json.decode<Event>(text) ?? fail .InvalidJson { message: "webhook payload is not valid JSON" }
+}
+
+pub fn verify_webhook_default(
+    payload: [u8],
+    signature_header: str,
+    secret: str,
+    now_unix: i64,
+) -> Event needs { crypto.Crypto } fails { Error } {
+    verify_webhook(payload, signature_header, secret, now_unix, DEFAULT_TOLERANCE_SECS)?
+}
+
+/// WASM/Workers entry: verification is performed by the host.
+pub fn verify_webhook_with_host(
+    payload: [u8],
+    signature_header: str,
+    secret: str,
+    now_unix: i64,
+    tolerance_secs: u64,
+) -> Event needs { HostVerify } fails { Error } {
+    HostVerify.verify_stripe_webhook(payload, signature_header, secret, now_unix, tolerance_secs)?
+}
+
+pub fn now_unix() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000
+}

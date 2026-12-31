@@ -1,0 +1,14 @@
+namespace payforge
+
+test "parses multiple v1 signatures" {
+    let parsed = parse_signature_header("t=1700000000,v1=aa,v0=bb,v1=cc")?
+    assert parsed.timestamp == 1_700_000_000
+    assert parsed.signatures.len() == 2
+}
+
+test "rejects a malformed signature header" {
+    let result = try parse_signature_header("not-a-signature")
+    assert result is .Err(_)
+    let missing_v1 = try parse_signature_header("t=1700000000")
+    assert missing_v1 is .Err(_)
+}

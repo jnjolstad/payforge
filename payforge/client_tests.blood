@@ -1,0 +1,201 @@
+namespace payforge
+
+const FIXTURE_TEST_KEY: str = "sk_test_payforge_fixture"
+
+const PRODUCT_JSON: str = "{\"id\":\"prod_NWjs8kKbJWmuuc\",\"object\":\"product\",\"active\":true,\"created\":1678833149,\"default_price\":null,\"description\":null,\"livemode\":false,\"name\":\"Gold Plan\"}"
+
+const PRODUCT_LIST_JSON: str = "{\"object\":\"list\",\"url\":\"/v1/products\",\"has_more\":false,\"data\":[{\"id\":\"prod_NWjs8kKbJWmuuc\",\"object\":\"product\",\"active\":true,\"created\":1678833149,\"default_price\":null,\"description\":null,\"livemode\":false,\"name\":\"Gold Plan\"}]}"
+
+const PRICE_JSON: str = "{\"id\":\"price_1MoBy5LkdIwHu7ixZhnattbh\",\"object\":\"price\",\"active\":true,\"created\":1679431181,\"currency\":\"usd\",\"livemode\":false,\"product\":\"prod_NWjs8kKbJWmuuc\",\"type\":\"recurring\",\"unit_amount\":1000}"
+
+const PRICE_LIST_JSON: str = "{\"object\":\"list\",\"url\":\"/v1/prices\",\"has_more\":false,\"data\":[{\"id\":\"price_1MoBy5LkdIwHu7ixZhnattbh\",\"object\":\"price\",\"active\":true,\"created\":1679431181,\"currency\":\"usd\",\"livemode\":false,\"product\":\"prod_NWjs8kKbJWmuuc\",\"type\":\"one_time\",\"unit_amount\":1000}]}"
+
+const SESSION_JSON: str = "{\"id\":\"cs_test_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u\",\"object\":\"checkout.session\",\"livemode\":false,\"mode\":\"payment\",\"status\":\"open\",\"payment_status\":\"unpaid\",\"amount_total\":2198,\"currency\":\"usd\",\"url\":\"https://checkout.stripe.com/c/pay/cs_test_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u\",\"success_url\":\"https://example.com/success\"}"
+
+const LINK_JSON: str = "{\"id\":\"plink_1MoC3ULkdIwHu7ixZjtGpVl2\",\"object\":\"payment_link\",\"active\":true,\"livemode\":false,\"url\":\"https://buy.stripe.com/test_cN25nr0iZ7bUa7meUY\"}"
+
+const LINK_INACTIVE_JSON: str = "{\"id\":\"plink_1MoC3ULkdIwHu7ixZjtGpVl2\",\"object\":\"payment_link\",\"active\":false,\"livemode\":false,\"url\":\"https://buy.stripe.com/test_cN25nr0iZ7bUa7meUY\"}"
+
+fn client() -> Client fails { Error } {
+    Client.new(FIXTURE_TEST_KEY)?
+}
+
+test "creates and lists products" {
+    provide { Transport.Fake([json_response(200, PRODUCT_JSON), json_response(200, PRODUCT_LIST_JSON)]) } {
+        let created = client()?.create_product(ProductCreate { name: "Gold Plan" }, .Some("prod-create-1"))?
+        assert created.id == "prod_NWjs8kKbJWmuuc"
+        assert created.name == "Gold Plan"
+        let listed = client()?.list_products(ListParams { limit: .Some(3) })?
+        assert listed.data.len() == 1
+        let calls = FakeCtrl.calls()
+        assert calls.len() == 2
+        assert calls[0].method == "POST"
+        assert calls[0].path == "/v1/products"
+        assert calls[0].body.contains("name=")
+        assert calls[1].method == "GET"
+        assert calls[1].query.contains("limit=3")
+        let auth = false
+        for header in calls[0].headers {
+            if header.name == "Authorization" {
+                assert header.value.starts_with("Bearer sk_test_")
+                auth = true
+            }
+            if header.name == "Idempotency-Key" { assert header.value == "prod-create-1" }
+            if header.name == "Stripe-Version" { assert header.value == DEFAULT_API_VERSION }
+        }
+        assert auth
+    }
+}
+
+test "creates and lists prices" {
+    provide { Transport.Fake([json_response(200, PRICE_JSON), json_response(200, PRICE_LIST_JSON)]) } {
+        let created = client()?.create_price(PriceCreate {
+            currency: "usd"
+            product: "prod_NWjs8kKbJWmuuc"
+            unit_amount: 1000
+        }, .Some("price-create-1"))?
+        assert created.id.starts_with("price_")
+        assert created.unit_amount == .Some(1000)
+        let listed = client()?.list_prices(ListParams {})?
+        assert listed.data.len() == 1
+        let calls = FakeCtrl.calls()
+        assert calls[0].body.contains("unit_amount=1000")
+        assert calls[0].body.contains("product=prod_NWjs8kKbJWmuuc")
+    }
+}
+
+test "creates and retrieves a checkout session with nested line items" {
+    provide { Transport.Fake([json_response(200, SESSION_JSON), json_response(200, SESSION_JSON)]) } {
+        let created = client()?.create_checkout_session(CheckoutCreate {
+            mode: "payment"
+            success_url: "https://example.com/success"
+            cancel_url: "https://example.com/cancel"
+            line_items: [LineItem { price: "price_1MoBy5LkdIwHu7ixZhnattbh", quantity: 2 }]
+        }, .Some("checkout-1"))?
+        assert created.id.starts_with("cs_test_")
+        let fetched = client()?.retrieve_checkout_session(created.id)?
+        assert fetched.object == "checkout.session"
+        let calls = FakeCtrl.calls()
+        assert calls[0].path == "/v1/checkout/sessions"
+        assert calls[0].body.contains("line_items")
+        assert calls[0].body.contains("quantity")
+        assert calls[1].method == "GET"
+        assert calls[1].path.contains("cs_test_")
+    }
+}
+
+test "creates retrieves and deactivates a payment link" {
+    provide { Transport.Fake([
+        json_response(200, LINK_JSON)
+        json_response(200, LINK_JSON)
+        json_response(200, LINK_INACTIVE_JSON)
+    ]) } {
+        let created = client()?.create_payment_link(PaymentLinkCreate {
+            line_items: [LineItem { price: "price_1MoBy5LkdIwHu7ixZhnattbh", quantity: 1 }]
+        }, .Some("plink-1"))?
+        assert created.active
+        let fetched = client()?.retrieve_payment_link(created.id)?
+        assert fetched.id == created.id
+        let deactivated = client()?.deactivate_payment_link(created.id, .Some("plink-off-1"))?
+        assert !deactivated.active
+        let calls = FakeCtrl.calls()
+        assert calls[2].body.contains("active=false")
+    }
+}
+
+test "maps Stripe error JSON" {
+    let body = "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"resource_missing\",\"message\":\"No such price\",\"param\":\"line_items[0][price]\"}}"
+    provide { Transport.Fake([json_response(400, body)]) } {
+        let result = try client()?.create_checkout_session(CheckoutCreate {
+            mode: "payment"
+            success_url: "https://example.com/success"
+            cancel_url: "https://example.com/cancel"
+            line_items: [LineItem { price: "price_missing", quantity: 1 }]
+        }, .Some("checkout-err"))
+        match result {
+            .Err(.Stripe { status, kind, code, .. }) => {
+                assert status == 400
+                assert kind == "invalid_request_error"
+                assert code == .Some("resource_missing")
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "rejects invalid JSON success bodies" {
+    provide { Transport.Fake([json_response(200, "not-json")]) } {
+        let result = try client()?.list_products(ListParams {})
+        match result {
+            .Err(.InvalidJson { .. }) => {}
+            _ => assert false
+        }
+    }
+}
+
+test "rejects invalid product input" {
+    provide { Transport.Fake([]) } {
+        let result = try client()?.create_product(ProductCreate { name: "  " }, .None)
+        match result {
+            .Err(.InvalidInput { .. }) => {}
+            _ => assert false
+        }
+        assert FakeCtrl.calls().is_empty()
+    }
+}
+
+test "retries GET after a transport failure" {
+    provide { Transport.FakeFailing(1, [json_response(200, PRODUCT_LIST_JSON)]) } {
+        let listed = client()?.list_products(ListParams {})?
+        assert listed.data.len() == 1
+        assert FakeCtrl.calls().len() == 2
+    }
+}
+
+test "does not retry POST without an idempotency key" {
+    provide { Transport.FakeFailing(1, [json_response(200, PRODUCT_JSON)]) } {
+        let result = try client()?.create_product(ProductCreate { name: "Gold Plan" }, .None)
+        match result {
+            .Err(.Transport { .. }) => {}
+            _ => assert false
+        }
+        assert FakeCtrl.calls().len() == 1
+    }
+}
+
+test "retries POST when an idempotency key is present" {
+    provide { Transport.FakeFailing(1, [json_response(200, PRODUCT_JSON)]) } {
+        let created = client()?.create_product(ProductCreate { name: "Gold Plan" }, .Some("retry-1"))?
+        assert created.name == "Gold Plan"
+        assert FakeCtrl.calls().len() == 2
+        for header in FakeCtrl.calls()[1].headers {
+            if header.name == "Idempotency-Key" { assert header.value == "retry-1" }
+        }
+    }
+}
+
+test "retries a 500 GET and then succeeds" {
+    provide { Transport.Fake([
+        json_response(500, "{\"error\":{\"type\":\"api_error\",\"message\":\"temporary\"}}")
+        json_response(200, PRODUCT_LIST_JSON)
+    ]) } {
+        let listed = client()?.list_products(ListParams {})?
+        assert listed.object == "list"
+        assert FakeCtrl.calls().len() == 2
+    }
+}
+
+test "honours Stripe-Should-Retry false" {
+    provide { Transport.Fake([
+        json_response_with_headers(500, "{\"error\":{\"type\":\"api_error\",\"message\":\"nope\"}}", [
+            Header { name: "Stripe-Should-Retry", value: "false" }
+        ])
+    ]) } {
+        let result = try client()?.list_products(ListParams {})
+        match result {
+            .Err(.Stripe { status, .. }) => assert status == 500
+            _ => assert false
+        }
+        assert FakeCtrl.calls().len() == 1
+    }
+}

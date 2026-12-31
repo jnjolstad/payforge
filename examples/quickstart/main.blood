@@ -1,0 +1,42 @@
+namespace quickstart
+
+const FIXTURE_TEST_KEY: str = "sk_test_payforge_fixture"
+
+const PRODUCT_JSON: str = "{\"id\":\"prod_NWjs8kKbJWmuuc\",\"object\":\"product\",\"active\":true,\"created\":1678833149,\"default_price\":null,\"description\":null,\"livemode\":false,\"name\":\"Gold Plan\"}"
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { payforge.Transport.Fake([payforge.json_response(200, PRODUCT_JSON)]) } {
+        try {
+            let client = payforge.Client.new(FIXTURE_TEST_KEY)?
+            let product = client.create_product(payforge.ProductCreate { name: "Gold Plan" }, .Some("quickstart-1"))?
+            std.sys.Stdio.write_out("${product.id} ${product.name}\n")?
+            0
+        } catch {
+            payforge.Error.Config { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Config { message }))
+                1
+            }
+            payforge.Error.InvalidInput { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.InvalidInput { message }))
+                1
+            }
+            payforge.Error.Stripe { status, kind, code, message, param } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Stripe { status, kind, code, message, param }))
+                1
+            }
+            payforge.Error.Transport { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Transport { message }))
+                1
+            }
+            payforge.Error.InvalidJson { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.InvalidJson { message }))
+                1
+            }
+            payforge.Error.Webhook { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Webhook { message }))
+                1
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

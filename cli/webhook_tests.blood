@@ -1,0 +1,87 @@
+namespace cli
+
+const WEBHOOK_SECRET: str = "whsec_payforge_fixture_secret"
+const WEBHOOK_PAYLOAD: str = "{\"id\":\"evt_test_webhook\",\"object\":\"event\",\"type\":\"checkout.session.completed\",\"livemode\":false,\"created\":1679600215}"
+
+fn sign(payload: str, secret: str, timestamp: i64) -> str needs { crypto.Crypto } fails { payforge.Error } {
+    let message = "$timestamp.$payload"
+    let mac = crypto.Crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(message)) ??
+        fail payforge.Error.Webhook { message: "fixture HMAC failed" }
+    std.enc.hex_32(mac)
+}
+
+test "accepts a valid signature" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, std.sys.Host } {
+        let ts: i64 = 1_700_000_000
+        let sig = sign(WEBHOOK_PAYLOAD, WEBHOOK_SECRET, ts)?
+        let header = "t=$ts,v1=$sig"
+        let event = payforge.verify_webhook(std.bytes.of_str(WEBHOOK_PAYLOAD), header, WEBHOOK_SECRET, ts, 300)?
+        assert event.id == "evt_test_webhook"
+        assert event.type == "checkout.session.completed"
+    }
+}
+
+test "accepts a matching signature among several v1 values" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, std.sys.Host } {
+        let ts: i64 = 1_700_000_000
+        let sig = sign(WEBHOOK_PAYLOAD, WEBHOOK_SECRET, ts)?
+        let header = "t=$ts,v1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,v1=$sig"
+        let event = payforge.verify_webhook(std.bytes.of_str(WEBHOOK_PAYLOAD), header, WEBHOOK_SECRET, ts, 300)?
+        assert event.id == "evt_test_webhook"
+    }
+}
+
+test "rejects a tampered body" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, std.sys.Host } {
+        let ts: i64 = 1_700_000_000
+        let sig = sign(WEBHOOK_PAYLOAD, WEBHOOK_SECRET, ts)?
+        let header = "t=$ts,v1=$sig"
+        let tampered = "{\"id\":\"evt_tampered\",\"object\":\"event\",\"type\":\"checkout.session.completed\",\"livemode\":false,\"created\":1679600215}"
+        let result = try payforge.verify_webhook(std.bytes.of_str(tampered), header, WEBHOOK_SECRET, ts, 300)
+        match result {
+            .Err(.Webhook { .. }) => {}
+            _ => assert false
+        }
+    }
+}
+
+test "rejects an expired timestamp" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, std.sys.Host } {
+        let ts: i64 = 1_700_000_000
+        let sig = sign(WEBHOOK_PAYLOAD, WEBHOOK_SECRET, ts)?
+        let header = "t=$ts,v1=$sig"
+        let result = try payforge.verify_webhook(std.bytes.of_str(WEBHOOK_PAYLOAD), header, WEBHOOK_SECRET, ts + 301, 300)
+        match result {
+            .Err(.Webhook { message }) => assert message.contains("tolerance")
+            _ => assert false
+        }
+    }
+}
+
+test "rejects a future timestamp" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, std.sys.Host } {
+        let ts: i64 = 1_700_000_000
+        let sig = sign(WEBHOOK_PAYLOAD, WEBHOOK_SECRET, ts)?
+        let header = "t=$ts,v1=$sig"
+        let result = try payforge.verify_webhook(std.bytes.of_str(WEBHOOK_PAYLOAD), header, WEBHOOK_SECRET, ts - 301, 300)
+        match result {
+            .Err(.Webhook { message }) => assert message.contains("tolerance")
+            _ => assert false
+        }
+    }
+}
+
+test "rejects a malformed signature header with HMAC" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, std.sys.Host } {
+        let result = try payforge.verify_webhook(std.bytes.of_str(WEBHOOK_PAYLOAD), "not-a-signature", WEBHOOK_SECRET, 1_700_000_000, 300)
+        match result {
+            .Err(.Webhook { .. }) => {}
+            _ => assert false
+        }
+        let missing_v1 = try payforge.verify_webhook(std.bytes.of_str(WEBHOOK_PAYLOAD), "t=1700000000", WEBHOOK_SECRET, 1_700_000_000, 300)
+        match missing_v1 {
+            .Err(.Webhook { .. }) => {}
+            _ => assert false
+        }
+    }
+}

@@ -1,0 +1,225 @@
+namespace payforge
+
+/// Stripe API client. Keys stay in this value and are redacted in errors.
+pub struct Client {
+    priv key: str
+    pub api_version: str = DEFAULT_API_VERSION
+    pub timeout_ms: u64 = 15000
+    pub max_retries: u64 = 2
+    pub allow_live: bool = false
+    pub base_path: str = ""
+}
+
+pub fn Client.new(key: str) -> Client fails { Error } {
+    check_api_key(key, false)?
+    Client { key: key.clone() }
+}
+
+pub fn Client.with_live(key: str) -> Client fails { Error } {
+    check_api_key(key, true)?
+    Client { key: key.clone(), allow_live: true }
+}
+
+pub fn Client.from_env() -> Client needs { std.sys.Env } fails { Error } {
+    Client.new(key_from_env()?)?
+}
+
+fn Client.auth_header(client: Client) -> str {
+    "Bearer ${client.key}"
+}
+
+fn retryable_status(status: u16, should_retry: Option<str>) -> bool {
+    if should_retry is .Some(flag) {
+        if flag == "false" { return false }
+        if flag == "true" { return true }
+    }
+    status == 409 || status == 429 || status >= 500
+}
+
+fn can_retry(method: str, has_idempotency_key: bool) -> bool {
+    if method == "GET" { return true }
+    has_idempotency_key
+}
+
+fn Client.send(client: Client, method: str, path: str, query: str, body: str, idempotency_key: Option<str>)
+    -> Response needs { Transport } fails { Error } {
+    check_api_key(client.key, client.allow_live)?
+    if client.api_version.trim().is_empty() {
+        fail .Config { message: "api_version is empty" }
+    }
+    let headers: Vec<Header> = [
+        Header { name: "Authorization", value: client.auth_header() }
+        Header { name: "Stripe-Version", value: client.api_version.clone() }
+        Header { name: "Accept", value: "application/json" }
+    ]
+    if method == "POST" {
+        headers.push(Header { name: "Content-Type", value: "application/x-www-form-urlencoded" })
+    }
+    if idempotency_key is .Some(key) {
+        if key.trim().is_empty() || key.len() > 255 {
+            fail .InvalidInput { message: "idempotency key must be 1 to 255 characters" }
+        }
+        headers.push(Header { name: "Idempotency-Key", value: key.clone() })
+    }
+    let req = Request {
+        method: method.clone()
+        path: path.clone()
+        query: query.clone()
+        headers
+        body: body.clone()
+        timeout_ms: client.timeout_ms
+    }
+    let retry_writes = idempotency_key is .Some(_)
+    let attempts = client.max_retries + 1
+    let last_error: Option<Error> = .None
+    loop (attempt: u64 = 0, last_error: Option<Error> = last_error) {
+        if attempt >= attempts {
+            if last_error is .Some(err) { fail err }
+            fail .Transport { message: "request failed" }
+        }
+        let outcome = try Transport.send(req)
+        match outcome {
+            .Err(err) => {
+                if can_retry(method, retry_writes) && attempt + 1 < attempts {
+                    continue(attempt + 1, .Some(err))
+                }
+                fail err
+            }
+            .Ok(res) => {
+                if res.status >= 200 && res.status < 300 { break res }
+                let retry = retryable_status(res.status, res.header("Stripe-Should-Retry"))
+                if retry && can_retry(method, retry_writes) && attempt + 1 < attempts {
+                    continue(attempt + 1, .Some(decode_stripe_error(res.status, res.body)))
+                }
+                fail decode_stripe_error(res.status, res.body)
+            }
+        }
+    }
+}
+
+fn decode_ok<T: std.Json>(res: Response) -> T fails { Error } {
+    std.json.decode<T>(res.body) ?? fail .InvalidJson { message: "could not decode Stripe JSON" }
+}
+
+fn require_id(id: str, prefix: str) -> () fails { Error } {
+    if id.trim().is_empty() { fail .InvalidInput { message: "id is empty" } }
+    if id.contains("/") || id.contains("?") || id.contains("#") {
+        fail .InvalidInput { message: "id contains reserved characters" }
+    }
+    if !prefix.is_empty() && !id.starts_with(prefix) {
+        fail .InvalidInput { message: "id has an unexpected prefix" }
+    }
+}
+
+fn list_query(params: ListParams) -> str {
+    let form = Form.new()
+    form.push_opt_u64("limit", params.limit)
+    form.push_opt("starting_after", params.starting_after)
+    form.push_opt("ending_before", params.ending_before)
+    form.push_opt_bool("active", params.active)
+    form.body()
+}
+
+pub fn Client.create_product(client: Client, input: ProductCreate, idempotency_key: Option<str>)
+    -> Product needs { Transport } fails { Error } {
+    if input.name.trim().is_empty() { fail .InvalidInput { message: "product name is required" } }
+    let form = Form.new()
+    form.push("name", input.name)
+    form.push_opt("description", input.description)
+    form.push_opt_bool("active", input.active)
+    form.push_metadata(input.metadata)
+    let res = client.send("POST", "/v1/products", "", form.body(), idempotency_key)?
+    decode_ok<Product>(res)?
+}
+
+pub fn Client.list_products(client: Client, params: ListParams)
+    -> ProductList needs { Transport } fails { Error } {
+    let res = client.send("GET", "/v1/products", list_query(params), "", .None)?
+    decode_ok<ProductList>(res)?
+}
+
+pub fn Client.create_price(client: Client, input: PriceCreate, idempotency_key: Option<str>)
+    -> Price needs { Transport } fails { Error } {
+    if input.currency.trim().is_empty() { fail .InvalidInput { message: "price currency is required" } }
+    require_id(input.product, "prod_")?
+    let form = Form.new()
+    form.push("currency", input.currency)
+    form.push("product", input.product)
+    form.push_u64("unit_amount", input.unit_amount)
+    form.push_opt("nickname", input.nickname)
+    form.push_metadata(input.metadata)
+    let res = client.send("POST", "/v1/prices", "", form.body(), idempotency_key)?
+    decode_ok<Price>(res)?
+}
+
+pub fn Client.list_prices(client: Client, params: ListParams)
+    -> PriceList needs { Transport } fails { Error } {
+    let res = client.send("GET", "/v1/prices", list_query(params), "", .None)?
+    decode_ok<PriceList>(res)?
+}
+
+pub fn Client.create_checkout_session(client: Client, input: CheckoutCreate, idempotency_key: Option<str>)
+    -> CheckoutSession needs { Transport } fails { Error } {
+    if input.mode != "payment" && input.mode != "subscription" && input.mode != "setup" {
+        fail .InvalidInput { message: "checkout mode must be payment, subscription, or setup" }
+    }
+    if input.mode != "setup" && input.line_items.is_empty() {
+        fail .InvalidInput { message: "checkout line_items are required" }
+    }
+    if input.success_url.trim().is_empty() || input.cancel_url.trim().is_empty() {
+        fail .InvalidInput { message: "success_url and cancel_url are required" }
+    }
+    for item in input.line_items {
+        require_id(item.price, "price_")?
+        if item.quantity == 0 { fail .InvalidInput { message: "line item quantity must be positive" } }
+    }
+    let form = Form.new()
+    form.push("mode", input.mode)
+    form.push("success_url", input.success_url)
+    form.push("cancel_url", input.cancel_url)
+    form.push_line_items(input.line_items)
+    form.push_opt("customer", input.customer)
+    form.push_opt("client_reference_id", input.client_reference_id)
+    form.push_metadata(input.metadata)
+    let res = client.send("POST", "/v1/checkout/sessions", "", form.body(), idempotency_key)?
+    decode_ok<CheckoutSession>(res)?
+}
+
+pub fn Client.retrieve_checkout_session(client: Client, id: str)
+    -> CheckoutSession needs { Transport } fails { Error } {
+    require_id(id, "cs_")?
+    let res = client.send("GET", "/v1/checkout/sessions/$id", "", "", .None)?
+    decode_ok<CheckoutSession>(res)?
+}
+
+pub fn Client.create_payment_link(client: Client, input: PaymentLinkCreate, idempotency_key: Option<str>)
+    -> PaymentLink needs { Transport } fails { Error } {
+    if input.line_items.is_empty() {
+        fail .InvalidInput { message: "payment link line_items are required" }
+    }
+    for item in input.line_items {
+        require_id(item.price, "price_")?
+        if item.quantity == 0 { fail .InvalidInput { message: "line item quantity must be positive" } }
+    }
+    let form = Form.new()
+    form.push_line_items(input.line_items)
+    form.push_metadata(input.metadata)
+    let res = client.send("POST", "/v1/payment_links", "", form.body(), idempotency_key)?
+    decode_ok<PaymentLink>(res)?
+}
+
+pub fn Client.retrieve_payment_link(client: Client, id: str)
+    -> PaymentLink needs { Transport } fails { Error } {
+    require_id(id, "plink_")?
+    let res = client.send("GET", "/v1/payment_links/$id", "", "", .None)?
+    decode_ok<PaymentLink>(res)?
+}
+
+pub fn Client.deactivate_payment_link(client: Client, id: str, idempotency_key: Option<str>)
+    -> PaymentLink needs { Transport } fails { Error } {
+    require_id(id, "plink_")?
+    let form = Form.new()
+    form.push_bool("active", false)
+    let res = client.send("POST", "/v1/payment_links/$id", "", form.body(), idempotency_key)?
+    decode_ok<PaymentLink>(res)?
+}

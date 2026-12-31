@@ -1,0 +1,146 @@
+namespace payforge
+
+@derive(std.Json)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// Outbound Stripe HTTP request. `path` is the API path, such as `/v1/products`.
+pub struct Request {
+    pub method: str
+    pub path: str
+    pub query: str
+    pub headers: Vec<Header>
+    pub body: str
+    pub timeout_ms: u64
+}
+
+/// Inbound HTTP response. `body` is the raw payload.
+pub struct Response {
+    pub status: u16
+    pub headers: Vec<Header>
+    pub body: str
+}
+
+pub fn Response.header(res: Response, name: str) -> Option<str> {
+    for header in res.headers {
+        if std.text.eq_ignore_ascii_case(header.name, name) {
+            return .Some(header.value.clone())
+        }
+    }
+    .None
+}
+
+/// Injectable HTTP transport. Tests provide `Transport.Fake`.
+pub service Transport {
+    fn send(req: Request) -> Response fails { Error }
+}
+
+pub struct FakeState {
+    pub replies: Vec<Response>
+    pub errors: Vec<str>
+    pub calls: Vec<Request>
+    pub next: u64
+}
+
+/// Test control surface for `Transport.Fake`.
+pub shareable service FakeCtrl {
+    fn calls() -> Vec<Request>
+    fn remaining() -> u64
+}
+
+fn fake_state(move replies: Vec<Response>) -> FakeState {
+    FakeState { replies, errors: [], calls: [], next: 0 }
+}
+
+fn fake_shared(move replies: Vec<Response>) -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    std.sync.Shared.new_mutex(fake_state(replies))
+}
+
+fn fail_shared(failures: u64) -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex(failures)
+}
+
+/// In-memory transport that returns queued responses and records requests.
+pub layer Transport.Fake(move replies: Vec<Response>): Transport, FakeCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_shared(replies)
+
+    fn send(req: Request) -> Response fails { Error } {
+        let taken = std.sync.Shared.with_mutex(state) { mut s =>
+            s.calls.push(req.clone())
+            if s.next < s.errors.len() {
+                let message = s.errors[s.next].clone()
+                s.next += 1
+                return Result.Err(message)
+            }
+            if s.next >= s.replies.len() {
+                return Result.Err("fake transport has no remaining reply")
+            }
+            let reply = s.replies[s.next].clone()
+            s.next += 1
+            Result.Ok(reply)
+        }
+        match taken {
+            Result.Ok(reply) => reply
+            .Err(message) => fail .Transport { message }
+        }
+    }
+
+    fn calls() -> Vec<Request> {
+        std.sync.Shared.with_mutex(state) { mut s => s.calls.clone() }
+    }
+
+    fn remaining() -> u64 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.next >= s.replies.len() { 0 } else { s.replies.len() - s.next }
+        }
+    }
+}
+
+/// Transport that fails the first `failures` calls, then delegates to queued replies.
+pub layer Transport.FakeFailing(move failures: u64, move replies: Vec<Response>): Transport, FakeCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_shared(replies)
+    let left: std.sync.Shared<std.sync.Mutex<u64>> = fail_shared(failures)
+
+    fn send(req: Request) -> Response fails { Error } {
+        std.sync.Shared.with_mutex(state) { mut s => s.calls.push(req.clone()) }
+        let should_fail = std.sync.Shared.with_mutex(left) { mut n =>
+            if n > 0 {
+                n -= 1
+                true
+            } else { false }
+        }
+        if should_fail { fail .Transport { message: "injected transport failure" } }
+        let taken = std.sync.Shared.with_mutex(state) { mut s =>
+            if s.next >= s.replies.len() {
+                return Result.Err("fake transport has no remaining reply")
+            }
+            let reply = s.replies[s.next].clone()
+            s.next += 1
+            Result.Ok(reply)
+        }
+        match taken {
+            Result.Ok(reply) => reply
+            .Err(message) => fail .Transport { message }
+        }
+    }
+
+    fn calls() -> Vec<Request> {
+        std.sync.Shared.with_mutex(state) { mut s => s.calls.clone() }
+    }
+
+    fn remaining() -> u64 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.next >= s.replies.len() { 0 } else { s.replies.len() - s.next }
+        }
+    }
+}
+
+pub fn json_response(status: u16, body: str) -> Response {
+    Response { status, headers: [], body: body.clone() }
+}
+
+pub fn json_response_with_headers(status: u16, body: str, headers: Vec<Header>) -> Response {
+    Response { status, headers: headers.clone(), body: body.clone() }
+}
