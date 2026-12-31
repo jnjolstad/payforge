@@ -1,0 +1,83 @@
+namespace cli
+
+fn help_text() -> str {
+    "payforge checkout --price PRICE_ID --success URL --cancel URL\nCreates a Stripe Checkout Session in test mode only.\nReads STRIPE_SECRET_KEY from the environment. Live keys are refused.\n"
+}
+
+fn arg_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide {
+        std.sys.Host
+        std.tasks.PoolTasks
+        crypto.awslc.Sys
+        crypto.awslc.Live
+        tls.awslc.Sys
+        tls.awslc.Live
+        http.DnsLookup
+        http.Client.Live
+        payforge.Transport.Native(move payforge.STRIPE_API_BASE)
+    } {
+        let args = std.os.args()
+        if args.len() == 0 || args[0] == "--help" || args[0] == "-h" {
+            std.sys.Stdio.write_out(help_text()) ?? return 1
+            return 0
+        }
+        if args[0] != "checkout" {
+            std.sys.Stdio.eprintln(help_text())
+            return 1
+        }
+        let price = arg_value(args, "--price") ?? std.sys.Env.var("PRICE_ID") ?? ""
+        let success = arg_value(args, "--success") ?? std.sys.Env.var("SUCCESS_URL") ?? ""
+        let cancel = arg_value(args, "--cancel") ?? std.sys.Env.var("CANCEL_URL") ?? ""
+        if price.is_empty() || success.is_empty() || cancel.is_empty() {
+            std.sys.Stdio.eprintln(help_text())
+            return 1
+        }
+        try {
+            let client = payforge.Client.from_env()?
+            let session = client.create_checkout_session(payforge.CheckoutCreate {
+                mode: "payment"
+                success_url: success
+                cancel_url: cancel
+                line_items: [payforge.LineItem { price, quantity: 1 }]
+            }, .Some("cli-checkout"))?
+            let url = session.url ?? ""
+            std.sys.Stdio.write_out("${session.id}\n$url\n")?
+            0
+        } catch {
+            payforge.Error.Config { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Config { message }))
+                1
+            }
+            payforge.Error.InvalidInput { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.InvalidInput { message }))
+                1
+            }
+            payforge.Error.Stripe { status, kind, code, message, param } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Stripe { status, kind, code, message, param }))
+                1
+            }
+            payforge.Error.Transport { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Transport { message }))
+                1
+            }
+            payforge.Error.InvalidJson { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.InvalidJson { message }))
+                1
+            }
+            payforge.Error.Webhook { message } => {
+                std.sys.Stdio.eprintln(payforge.Error.describe(.Webhook { message }))
+                1
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

@@ -1,0 +1,70 @@
+namespace payforge
+
+/// `application/x-www-form-urlencoded` body builder for Stripe nested parameters.
+pub struct Form {
+    priv body: str
+}
+
+pub fn Form.new() -> Form {
+    Form { body: "" }
+}
+
+pub fn Form.body(form: Form) -> str {
+    form.body.clone()
+}
+
+pub fn Form.push(mut form: Form, key: str, value: str) {
+    if !form.body.is_empty() { form.body.push("&") }
+    std.url.encode_form(mut form.body, key)
+    form.body.push("=")
+    std.url.encode_form(mut form.body, value)
+}
+
+pub fn Form.push_u64(mut form: Form, key: str, value: u64) {
+    form.push(key, "$value")
+}
+
+pub fn Form.push_bool(mut form: Form, key: str, value: bool) {
+    form.push(key, if value { "true" } else { "false" })
+}
+
+pub fn Form.push_opt(mut form: Form, key: str, value: Option<str>) {
+    if value is .Some(text) { form.push(key, text) }
+}
+
+pub fn Form.push_opt_bool(mut form: Form, key: str, value: Option<bool>) {
+    if value is .Some(flag) { form.push_bool(key, flag) }
+}
+
+pub fn Form.push_opt_u64(mut form: Form, key: str, value: Option<u64>) {
+    if value is .Some(n) { form.push_u64(key, n) }
+}
+
+/// Encode `metadata[key]=value` pairs in insertion order.
+pub fn Form.push_metadata(mut form: Form, metadata: Map<str, str>) {
+    for key in metadata.keys_view() {
+        let value = metadata.get(key) ?? ""
+        form.push("metadata[$key]", value)
+    }
+}
+
+/// Encode `line_items[i][price]` and `line_items[i][quantity]`.
+pub fn Form.push_line_items(mut form: Form, items: Vec<LineItem>) {
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        form.push("line_items[$i][price]", item.price)
+        form.push_u64("line_items[$i][quantity]", item.quantity)
+    }
+}
+
+/// A Checkout Session or Payment Link line item.
+@derive(std.Json)
+pub struct LineItem {
+    pub price: str
+    pub quantity: u64 = 1
+}
+
+/// Encode a query string without a leading `?`.
+pub fn encode_query(form: Form) -> str {
+    form.body()
+}

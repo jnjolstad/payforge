@@ -1,0 +1,79 @@
+namespace payforge
+
+/// Failures from configuration, Stripe, transport, JSON, or webhook checks.
+/// Messages never include API keys or webhook secrets.
+@derive(std.Show)
+pub enum Error {
+    Config { message: str }
+    InvalidInput { message: str }
+    Stripe {
+        status: u16
+        kind: str
+        code: Option<str>
+        message: str
+        param: Option<str>
+    }
+    Transport { message: str }
+    InvalidJson { message: str }
+    Webhook { message: str }
+}
+
+/// Replace Stripe secrets in `text` with a fixed redaction marker.
+pub fn redact(text: str) -> str {
+    let out = text.clone()
+    out = redact_prefix(out, "sk_live_")
+    out = redact_prefix(out, "sk_test_")
+    out = redact_prefix(out, "rk_live_")
+    out = redact_prefix(out, "rk_test_")
+    out = redact_prefix(out, "whsec_")
+    out
+}
+
+fn redact_prefix(text: str, prefix: str) -> str {
+    let out = ""
+    loop (i: u64 = 0) {
+        if i >= text.len() { break out }
+        if starts_at(text, i, prefix) {
+            out.push(prefix)
+            out.push("[redacted]")
+            let j = i + prefix.len()
+            loop {
+                if j >= text.len() { break }
+                if !is_secret_byte(text.byte(j)) { break }
+                j += 1
+            }
+            continue(j)
+        } else {
+            let ch = text[i..i + 1]
+            out.push(ch)
+            continue(i + 1)
+        }
+    }
+}
+
+fn starts_at(text: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > text.len() { return false }
+    for i in 0..prefix.len() {
+        if text.byte(at + i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+fn is_secret_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+pub fn Error.describe(err: Error) -> str {
+    match err {
+        .Config { message } => "config: ${redact(message)}"
+        .InvalidInput { message } => "invalid input: ${redact(message)}"
+        .Stripe { status, kind, code, message, param } => {
+            let code_text = code ?? ""
+            let param_text = param ?? ""
+            "stripe $status $kind $code_text $param_text: ${redact(message)}"
+        }
+        .Transport { message } => "transport: ${redact(message)}"
+        .InvalidJson { message } => "invalid json: ${redact(message)}"
+        .Webhook { message } => "webhook: ${redact(message)}"
+    }
+}

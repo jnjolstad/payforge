@@ -1,0 +1,56 @@
+namespace payforge
+
+const KEYS_FIXTURE_TEST_KEY: str = "sk_test_payforge_fixture"
+const KEYS_FIXTURE_LIVE_KEY: str = "sk_live_payforge_fixture"
+
+test "accepts test keys by default" {
+    check_api_key(KEYS_FIXTURE_TEST_KEY, false)?
+    let client = Client.new(KEYS_FIXTURE_TEST_KEY)?
+    assert client.allow_live == false
+}
+
+test "rejects live keys unless allow_live is set" {
+    let denied = try { check_api_key(KEYS_FIXTURE_LIVE_KEY, false)?; false } catch {
+        Error.Config { message } => {
+            assert message.contains("allow_live")
+            true
+        }
+        Error.InvalidInput { .. } => false
+        Error.Stripe { .. } => false
+        Error.Transport { .. } => false
+        Error.InvalidJson { .. } => false
+        Error.Webhook { .. } => false
+    }
+    assert denied
+    check_api_key(KEYS_FIXTURE_LIVE_KEY, true)?
+    let client = Client.with_live(KEYS_FIXTURE_LIVE_KEY)?
+    assert client.allow_live
+}
+
+test "rejects empty and unknown keys" {
+    let empty_ok = try { check_api_key("", false)?; true } catch {
+        Error.Config { .. } => false
+        Error.InvalidInput { .. } => false
+        Error.Stripe { .. } => false
+        Error.Transport { .. } => false
+        Error.InvalidJson { .. } => false
+        Error.Webhook { .. } => false
+    }
+    assert !empty_ok
+    let unknown_ok = try { check_api_key("not_a_stripe_key", false)?; true } catch {
+        Error.Config { .. } => false
+        Error.InvalidInput { .. } => false
+        Error.Stripe { .. } => false
+        Error.Transport { .. } => false
+        Error.InvalidJson { .. } => false
+        Error.Webhook { .. } => false
+    }
+    assert !unknown_ok
+}
+
+test "redacts secrets in text" {
+    let text = redact("used sk_test_payforge_fixture and whsec_fixturesecret")
+    assert !text.contains("payforge_fixture")
+    assert !text.contains("fixturesecret")
+    assert text.contains("[redacted]")
+}

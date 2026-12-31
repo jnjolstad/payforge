@@ -1,0 +1,146 @@
+namespace payforge
+
+@derive(std.Json)
+pub struct Product {
+    pub id: str
+    pub object: str
+    pub active: bool = true
+    pub name: str = ""
+    pub description: Option<str> = .None
+    pub default_price: Option<str> = .None
+    pub livemode: bool = false
+    pub created: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Price {
+    pub id: str
+    pub object: str
+    pub active: bool = true
+    pub currency: str = ""
+    pub unit_amount: Option<u64> = .None
+    pub product: str = ""
+    pub type: str = ""
+    pub livemode: bool = false
+    pub created: u64 = 0
+}
+
+@derive(std.Json)
+pub struct CheckoutSession {
+    pub id: str
+    pub object: str
+    pub livemode: bool = false
+    pub status: Option<str> = .None
+    pub url: Option<str> = .None
+    pub mode: Option<str> = .None
+    pub payment_status: Option<str> = .None
+    pub amount_total: Option<u64> = .None
+    pub currency: Option<str> = .None
+    pub client_reference_id: Option<str> = .None
+    pub success_url: Option<str> = .None
+    pub cancel_url: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct PaymentLink {
+    pub id: str
+    pub object: str
+    pub active: bool = true
+    pub url: str = ""
+    pub livemode: bool = false
+}
+
+@derive(std.Json)
+pub struct ProductList {
+    pub object: str
+    pub url: str = ""
+    pub has_more: bool = false
+    pub data: Vec<Product> = []
+}
+
+@derive(std.Json)
+pub struct PriceList {
+    pub object: str
+    pub url: str = ""
+    pub has_more: bool = false
+    pub data: Vec<Price> = []
+}
+
+@derive(std.Json)
+pub struct Event {
+    pub id: str = ""
+    pub object: str = ""
+    pub type: str = ""
+    pub livemode: bool = false
+    pub created: u64 = 0
+}
+
+@derive(std.Json)
+struct StripeErrorBody {
+    type: str = ""
+    code: Option<str> = .None
+    message: str = ""
+    param: Option<str> = .None
+}
+
+@derive(std.Json)
+struct StripeErrorEnvelope {
+    error: StripeErrorBody
+}
+
+pub struct ProductCreate {
+    pub name: str
+    pub description: Option<str> = .None
+    pub active: Option<bool> = .None
+    pub metadata: Map<str, str> = Map.new()
+}
+
+pub struct PriceCreate {
+    pub currency: str
+    pub product: str
+    pub unit_amount: u64
+    pub nickname: Option<str> = .None
+    pub metadata: Map<str, str> = Map.new()
+}
+
+pub struct ListParams {
+    pub limit: Option<u64> = .None
+    pub starting_after: Option<str> = .None
+    pub ending_before: Option<str> = .None
+    pub active: Option<bool> = .None
+}
+
+pub struct CheckoutCreate {
+    pub mode: str
+    pub success_url: str
+    pub cancel_url: str
+    pub line_items: Vec<LineItem>
+    pub customer: Option<str> = .None
+    pub client_reference_id: Option<str> = .None
+    pub metadata: Map<str, str> = Map.new()
+}
+
+pub struct PaymentLinkCreate {
+    pub line_items: Vec<LineItem>
+    pub metadata: Map<str, str> = Map.new()
+}
+
+pub fn decode_stripe_error(status: u16, body: str) -> Error {
+    let parsed = try std.json.decode<StripeErrorEnvelope>(body)
+    match parsed {
+        .Ok(envelope) => .Stripe {
+            status
+            kind: envelope.error.type.clone()
+            code: envelope.error.code.clone()
+            message: redact(envelope.error.message)
+            param: envelope.error.param.clone()
+        }
+        .Err(_) => .Stripe {
+            status
+            kind: "api_error"
+            code: .None
+            message: "Stripe returned a non-JSON error body"
+            param: .None
+        }
+    }
+}

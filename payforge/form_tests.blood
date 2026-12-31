@@ -1,0 +1,26 @@
+namespace payforge
+
+test "encodes nested line items and metadata" {
+    let form = Form.new()
+    form.push("mode", "payment")
+    form.push_line_items([
+        LineItem { price: "price_123", quantity: 2 }
+        LineItem { price: "price_456", quantity: 1 }
+    ])
+    let metadata = Map.new<str, str>()
+    metadata.insert("order_id", "6735")
+    metadata.insert("note", "a b&c=d")
+    form.push_metadata(metadata)
+    let body = form.body()
+    assert body.contains("mode=payment")
+    assert body.contains("line_items%5B0%5D%5Bprice%5D=price_123") || body.contains("line_items[0][price]=price_123")
+    assert body.contains("quantity%5D=2") || body.contains("quantity]=2")
+    assert body.contains("order_id")
+    assert body.contains("a+b") || body.contains("a%20b")
+}
+
+test "encodes reserved characters" {
+    let form = Form.new()
+    form.push("name", "Gold Plan")
+    assert form.body() == "name=Gold+Plan" || form.body() == "name=Gold%20Plan"
+}

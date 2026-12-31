@@ -1,0 +1,43 @@
+namespace payforge
+
+/// Default Stripe API version sent on every request.
+pub const DEFAULT_API_VERSION: str = "2026-12-16.endive"
+
+/// True when `key` is a Stripe test secret or restricted test key.
+pub fn is_test_key(key: str) -> bool {
+    key.starts_with("sk_test_") || key.starts_with("rk_test_")
+}
+
+/// True when `key` is a Stripe live secret or restricted live key.
+pub fn is_live_key(key: str) -> bool {
+    key.starts_with("sk_live_") || key.starts_with("rk_live_")
+}
+
+/// Accept test keys by default. Live keys need `allow_live`.
+pub fn check_api_key(key: str, allow_live: bool) -> () fails { Error } {
+    if key.trim().is_empty() { fail .Config { message: "Stripe API key is empty" } }
+    if is_test_key(key) { return }
+    if is_live_key(key) {
+        if allow_live { return }
+        fail .Config { message: "live Stripe keys require allow_live" }
+    }
+    fail .Config { message: "Stripe API key must start with sk_test_, rk_test_, sk_live_, or rk_live_" }
+}
+
+/// Read `STRIPE_SECRET_KEY` from the environment. Does not log the value.
+pub fn key_from_env() -> str needs { std.sys.Env } fails { Error } {
+    let key = std.sys.Env.var("STRIPE_SECRET_KEY") ?? ""
+    if key.trim().is_empty() {
+        fail .Config { message: "STRIPE_SECRET_KEY is not set" }
+    }
+    key
+}
+
+/// Read `STRIPE_WEBHOOK_SECRET` from the environment. Does not log the value.
+pub fn webhook_secret_from_env() -> str needs { std.sys.Env } fails { Error } {
+    let secret = std.sys.Env.var("STRIPE_WEBHOOK_SECRET") ?? ""
+    if secret.trim().is_empty() {
+        fail .Config { message: "STRIPE_WEBHOOK_SECRET is not set" }
+    }
+    secret
+}
